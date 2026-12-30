@@ -1,5 +1,5 @@
 // دالة ow-admin: القوالب، إرسال الحملات، التجربة، والرد على العملاء
-// الأسرار المطلوبة: WA_TOKEN , OW_PHONE_ID , OW_WABA_ID
+// الأسرار المطلوبة: OW_TOKEN , OW_PHONE_ID , OW_WABA_ID
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 // معرّفا رقم أوف وايت وحسابه في Meta (ليسا سريين)
@@ -7,7 +7,7 @@ const IDS: Record<string, string> = { OW_PHONE_ID: "1565258800002807", OW_WABA_I
 const env = (k: string) => Deno.env.get(k) ?? IDS[k] ?? "";
 const secretKey = () => env("SUPABASE_SERVICE_ROLE_KEY") || JSON.parse(env("SUPABASE_SECRET_KEYS") || "{}").default;
 const db = createClient(env("SUPABASE_URL"), secretKey(), { auth: { persistSession: false }, db: { schema: "offwhite" } });
-const GRAPH = `${env("GRAPH_BASE") || "https://graph.facebook.com"}/${env("WA_API_VERSION") || "v24.0"}`;
+const GRAPH = `${env("GRAPH_BASE") || "https://graph.facebook.com"}/${env("OW_API_VERSION") || "v24.0"}`;
 const DEFAULT_NAME = "عميلنا العزيز";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -33,7 +33,7 @@ type Sent = { status: "accepted" | "failed" | "unknown"; wamid?: string; error?:
 async function graph(path: string, init: RequestInit = {}) {
   const res = await fetch(`${GRAPH}/${path}`, {
     ...init,
-    headers: { Authorization: `Bearer ${env("WA_TOKEN")}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${env("OW_TOKEN")}`, "Content-Type": "application/json" },
     signal: AbortSignal.timeout(15000),
   });
   const body = await res.json().catch(() => ({}));
@@ -118,7 +118,7 @@ async function imageHandle(url: string) {
   const s = await graph(`${app.body.id}/uploads?file_name=header&file_length=${bytes.length}&file_type=${encodeURIComponent(type)}`, { method: "POST" });
   if (!s.ok) throw new UserError(errText(s.body, s.status));
   const up = await fetch(`${GRAPH}/${s.body.id}`, {
-    method: "POST", headers: { Authorization: `OAuth ${env("WA_TOKEN")}`, file_offset: "0" }, body: bytes, signal: AbortSignal.timeout(30000),
+    method: "POST", headers: { Authorization: `OAuth ${env("OW_TOKEN")}`, file_offset: "0" }, body: bytes, signal: AbortSignal.timeout(30000),
   });
   const r = await up.json().catch(() => ({}));
   if (!up.ok || !r.h) throw new UserError(errText(r, up.status));
@@ -210,9 +210,7 @@ const actions: Record<string, { admin: boolean; run: (b: any, uid: string) => Pr
   subscribe: {
     admin: true,
     run: async () => {
-      // نفس تطبيق Meta يخدم أكثر من علامة، لذلك نوجه أحداث حساب أوف وايت وحده إلى دالته
-      const r = await graph(`${env("OW_WABA_ID")}/subscribed_apps`, { method: "POST", body: JSON.stringify({
-        override_callback_uri: `${env("SUPABASE_URL")}/functions/v1/ow-webhook`, verify_token: env("WA_VERIFY_TOKEN") }) });
+      const r = await graph(`${env("OW_WABA_ID")}/subscribed_apps`, { method: "POST" });
       if (!r.ok) throw new UserError(errText(r.body, r.status));
       return { ok: true };
     },

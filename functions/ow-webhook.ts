@@ -1,5 +1,5 @@
 // دالة ow-webhook: تستقبل ردود العملاء وحالات التسليم من Meta
-// الأسرار المطلوبة: WA_VERIFY_TOKEN , WA_APP_SECRET , WA_TOKEN , OW_PHONE_ID
+// الأسرار المطلوبة: OW_VERIFY_TOKEN , OW_APP_SECRET , OW_TOKEN , OW_PHONE_ID
 // مهم: أوقف خيار Verify JWT لهذه الدالة، فالحماية هنا بتوقيع Meta
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -8,7 +8,7 @@ const IDS: Record<string, string> = { OW_PHONE_ID: "1565258800002807", OW_WABA_I
 const env = (k: string) => Deno.env.get(k) ?? IDS[k] ?? "";
 const secretKey = () => env("SUPABASE_SERVICE_ROLE_KEY") || JSON.parse(env("SUPABASE_SECRET_KEYS") || "{}").default;
 const db = createClient(env("SUPABASE_URL"), secretKey(), { auth: { persistSession: false }, db: { schema: "offwhite" } });
-const GRAPH = `${env("GRAPH_BASE") || "https://graph.facebook.com"}/${env("WA_API_VERSION") || "v24.0"}`;
+const GRAPH = `${env("GRAPH_BASE") || "https://graph.facebook.com"}/${env("OW_API_VERSION") || "v24.0"}`;
 
 async function rpc(fn: string, p: unknown) {
   const { data, error } = await db.rpc(fn, { p });
@@ -17,7 +17,7 @@ async function rpc(fn: string, p: unknown) {
 }
 
 async function validSignature(raw: Uint8Array, header: string) {
-  const secret = env("WA_APP_SECRET");
+  const secret = env("OW_APP_SECRET");
   const hex = header.match(/^sha256=([0-9a-f]{64})$/)?.[1];
   if (!secret || !hex) return false;
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
@@ -40,7 +40,7 @@ async function confirm(m: any, uid: number, text: string) {
   try {
     const res = await fetch(`${GRAPH}/${env("OW_PHONE_ID")}/messages`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${env("WA_TOKEN")}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${env("OW_TOKEN")}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         messaging_product: "whatsapp", ...(m.from ? { to: m.from } : { recipient: m.from_user_id }), type: "text", text: { body: text },
       }),
@@ -54,7 +54,7 @@ async function confirm(m: any, uid: number, text: string) {
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   if (req.method === "GET") {
-    const ok = env("WA_VERIFY_TOKEN") && url.searchParams.get("hub.verify_token") === env("WA_VERIFY_TOKEN");
+    const ok = env("OW_VERIFY_TOKEN") && url.searchParams.get("hub.verify_token") === env("OW_VERIFY_TOKEN");
     return ok ? new Response(url.searchParams.get("hub.challenge") ?? "") : new Response("forbidden", { status: 403 });
   }
   if (req.method !== "POST") return new Response("method", { status: 405 });
