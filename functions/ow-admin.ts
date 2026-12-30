@@ -165,6 +165,40 @@ async function tick() {
   return { sent };
 }
 
+// ينزّل الملف من Meta (روابطها مؤقتة) ويحفظه في المخزن الخاص
+const MAX_MEDIA = 20 * 1024 * 1024;
+async function saveMedia(mid: number, media: { id: string; mime?: string }) {
+  const auth = { Authorization: `Bearer ${env("OW_TOKEN")}` };
+  const res = await fetch(`${GRAPH}/${media.id}`, { headers: auth, signal: AbortSignal.timeout(10000) });
+  const info = await res.json().catch(() => ({}));
+  if (!res.ok || !info.url) return null;
+  if (Number(info.file_size) > MAX_MEDIA) return null;
+  const file = await fetch(info.url, { headers: auth, signal: AbortSignal.timeout(40000) });
+  if (!file.ok) return null;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!bytes.length || bytes.length > MAX_MEDIA) return null;
+  const path = `${mid}`;
+  const { error } = await db.storage.from("offwhite-media").upload(path, bytes, { contentType: "application/octet-stream", upsert: true });
+  if (error) console.error("storage", error.message); else await rpc("svc_media_saved", { mid, path });
+  return bytes;
+}
+const later = (p: Promise<unknown>) => {
+  const q = p.catch((e) => console.error("media", e)), rt = (globalThis as any).EdgeRuntime;
+  if (rt?.waitUntil) rt.waitUntil(q);
+};
+
+async function mediaBytes(mid: number) {
+  const m = await rpc("svc_media", { mid });
+  if (!m) throw new UserError("الملف غير موجود");
+  if (m.path) {
+    const { data } = await db.storage.from("offwhite-media").download(m.path);
+    if (data) return new Uint8Array(await data.arrayBuffer());
+  }
+  const bytes = await saveMedia(mid, m);
+  if (!bytes) throw new UserError("تعذر فتح الملف: انتهت مدته لدى Meta أو حجمه أكبر من 20 ميجابايت");
+  return bytes;
+}
+
 // قوالب بدء المحادثة: خدمية ومعتمدة، ويبدأ اسمها بـ offwhite_chat
 async function starters() {
   const r = await graph(`${env("OW_WABA_ID")}/message_templates?limit=200&fields=name,language,status,category,components`);
@@ -255,6 +289,39 @@ const actions: Record<string, { admin: boolean; run: (b: any, uid: string) => Pr
       return { id: c.id };
     },
   },
+  media: {
+    admin: false,
+    run: async (b) => new Response(await mediaBytes(Number(b.mid)) as BodyInit, {
+      headers: { ...CORS, "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store" } }),
+  },
+  reply_image: {
+    admin: false,
+    run: async (b, uid) => {
+      let bytes: Uint8Array;
+      try { bytes = Uint8Array.from(atob(String(b.data ?? "")), (c) => c.charCodeAt(0)); } catch { throw new UserError("الصورة غير صالحة"); }
+      if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) throw new UserError("الصورة غير صالحة");
+      if (bytes.length > 5 * 1024 * 1024) throw new UserError("حجم الصورة أكبر من 5 ميجابايت");
+      const caption = String(b.caption ?? "").trim().slice(0, 1000);
+      const t = await rpc("svc_reply_target", { id: b.id });
+      if (!t) throw new UserError("المحادثة غير موجودة");
+      if (!t.open) throw new UserError("مرت 24 ساعة على آخر رسالة من العميل، والرد الحر مغلق");
+      const form = new FormData();
+      form.append("messaging_product", "whatsapp");
+      form.append("type", "image/jpeg");
+      form.append("file", new Blob([bytes as BlobPart], { type: "image/jpeg" }), "image.jpg");
+      const up = await fetch(`${GRAPH}/${env("OW_PHONE_ID")}/media`, {
+        method: "POST", headers: { Authorization: `Bearer ${env("OW_TOKEN")}` }, body: form, signal: AbortSignal.timeout(30000),
+      });
+      const r = await up.json().catch(() => ({}));
+      if (!up.ok || !r.id) throw new UserError(errText(r, up.status));
+      const s = await send({ ...(t.phone ? { to: t.phone } : { recipient: t.bsuid }), type: "image", image: { id: r.id, ...(caption ? { caption } : {}) } });
+      if (s.status !== "accepted") throw new UserError(s.error ?? "لم تتأكد النتيجة");
+      const log = await rpc("svc_log_reply", { id: b.id, body: "📷 صورة" + (caption ? `: ${caption}` : ""), wamid: s.wamid, uid,
+        media: { type: "image", mime: "image/jpeg", id: r.id, ...(caption ? { caption } : {}) } });
+      if (log?.mid) later(saveMedia(log.mid, { id: r.id }));
+      return { ok: true };
+    },
+  },
   reply: {
     admin: false,
     run: async (b, uid) => {
@@ -285,7 +352,8 @@ Deno.serve(async (req) => {
     const action = Object.hasOwn(actions, body.action) ? actions[body.action] : null;
     if (!action) return json({ error: "طلب غير معروف" }, 400);
     if (!role || (action.admin && role !== "admin")) return json({ error: "ليس لديك صلاحية" }, 403);
-    return json({ data: await action.run(body, data.user.id) });
+    const out = await action.run(body, data.user.id);
+    return out instanceof Response ? out : json({ data: out });
   } catch (e) {
     if (e instanceof UserError) return json({ error: e.message }, 400);
     console.error(e);
