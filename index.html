@@ -143,7 +143,7 @@ async function connect() {
 /* ---------- الهيكل ---------- */
 const PAGES = { home: ["الرئيسية", home], contacts: ["العملاء", contacts], campaigns: ["الحملات", campaigns], inbox: ["المحادثات", inbox], templates: ["القوالب", templates, 1], settings: ["الإعدادات", settings, 1] };
 let page = "home", timer, unread = 0;
-const admin = () => me?.role === "admin";
+const admin = () => me?.role === "admin", chatOnly = () => me?.role === "chat";
 function shell() {
   $("#root").replaceChildren(h(".app", {}, DEMO && h(".demo", {}, "معاينة ببيانات تجريبية. لا يُرسل أي شيء، والتغييرات لا تُحفظ."),
     h("nav", { "aria-label": "الأقسام" }), h("main", { id: "main" })));
@@ -151,7 +151,7 @@ function shell() {
 }
 function drawNav() {
   $("nav").replaceChildren(...[h(".brand", {}, h("img", { src: "img/logo.png", alt: "أوف وايت" }), h("small", {}, "منصة واتساب")),
-    ...Object.entries(PAGES).filter(([, p]) => !p[2] || admin()).map(([k, p]) =>
+    ...Object.entries(PAGES).filter(([k, p]) => chatOnly() ? k === "inbox" : !p[2] || admin()).map(([k, p]) =>
       h("button", { onclick: () => go(k), "aria-current": k === page ? "page" : null }, p[0], k === "inbox" && unread > 0 && h("span.badge", {}, nf(unread)))),
     !DEMO && h("button.out", { onclick: async () => { await sb.auth.signOut(); login(); } }, "تسجيل الخروج")].filter(Boolean));
 }
@@ -366,7 +366,7 @@ function login() {
   clearInterval(timer); visit++; me = null; const em = h("input", { type: "email", autocomplete: "username", required: true, dir: "ltr" }), pw = h("input", { type: "password", autocomplete: "current-password", required: true, dir: "ltr" }), b = h("button.btn", { style: "width:100%" }, "دخول");
   $("#root").replaceChildren(h(".login", {}, h("form", { onsubmit: e => { e.preventDefault(); busy(b, async () => { const { error } = await sb.auth.signInWithPassword({ email: em.value, password: pw.value }); if (error) throw new Error("البريد أو كلمة المرور غير صحيحة"); await enter(); }); } }, h("img", { src: "img/logo.png", alt: "أوف وايت", style: "display:block;width:170px;margin:0 auto 18px" }), h("h1", {}, "منصة واتساب أوف وايت"), h("label", {}, "البريد", em), h("label", {}, "كلمة المرور", pw), b)));
 }
-async function enter() { me = await api.db("me"); if (!me) { await sb.auth.signOut(); login(); throw new Error("حسابك غير مضاف كموظف في المنصة."); } page = "home"; shell(); }
+async function enter() { me = await api.db("me"); if (!me) { await sb.auth.signOut(); login(); throw new Error("حسابك غير مضاف كموظف في المنصة."); } page = chatOnly() ? "inbox" : "home"; shell(); }
 
 /* ---------- بيانات المعاينة ---------- */
 function demoApi() {
