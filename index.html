@@ -274,7 +274,7 @@ async function newCampaign() {
   page = "campaigns"; clearInterval(timer); drawNav(); const v = ++visit; $("#main").replaceChildren(h("p.mut", {}, "جاري تحميل القوالب…"));
   let ts, cl; try { [ts, cl] = await Promise.all([api.wa("templates"), api.db("contacts_list", { offset: 0 })]); } catch (e) { toast(e.message, true); return go("campaigns"); }
   if (v !== visit) return;
-  ts = ts.filter(t => t.status === "APPROVED" && t.category === "MARKETING" && t.name.startsWith("offwhite"));
+  ts = ts.filter(t => t.status === "APPROVED" && t.category === "MARKETING" && t.name.startsWith("offwhite") && !t.name.startsWith("offwhite_chat"));
   if (!ts.length) { $("#main").replaceChildren(head("حملة جديدة"), h(".card.empty", {}, h("p", {}, "تحتاج قالبًا تسويقيًا معتمدًا من Meta قبل الإرسال."), h("br"), h("button.btn", { onclick: () => go("templates") }, "إنشاء قالب"))); return; }
   let t = null, val = {}, url = "";
   const name = h("input", { maxLength: 80, placeholder: "عرض الغداء" }), tpl = h("select", { onchange: () => pick() }, ts.map((x, i) => h("option", { value: i, disabled: !!unsupported(x) }, `${x.name} (${x.language})${unsupported(x) ? " - " + unsupported(x) : ""}`)));
@@ -332,12 +332,19 @@ async function inbox() {
     const inp = h("input", { placeholder: "اكتب ردك", value: draft, "aria-label": "الرد", maxLength: 4000 }), sbtn = h("button.btn", {}, "إرسال");
     const box = h(".msgs", {}, t.messages.map(m => h(".bubble." + (m.direction === "in" ? "in" : "outm"), {}, m.body, h("small", {}, when(m.created_at) + (m.direction === "out" ? " · " + ({ accepted: "أُرسلت", sent: "أُرسلت", delivered: "وصلت", read: "قُرئت", failed: "لم تصل" }[m.status] ?? "") : "")))));
     conv.replaceChildren(h("header", {}, h("div", {}, h("b", {}, t.name || "عميل"), h("br"), phoneEl(t.phone), t.opted_out_at && h("span.tag.b", { style: "margin-inline-start:8px" }, "أوقف الرسائل")), h("button.btn.ghost.back", { onclick: () => { open = null; chat.classList.remove("open"); } }, "رجوع")), box,
-      t.can_reply ? h("form", { onsubmit: e => { e.preventDefault(); busy(sbtn, async () => { if (!inp.value.trim()) return; await api.wa("reply", { id, text: inp.value }); inp.value = ""; await show(id, true); }); } }, inp, sbtn) : h("p.mut.sm", { style: "padding:12px 16px" }, "مرت 24 ساعة على آخر رسالة من العميل. يمكنك الرد عندما يراسلك مجددًا."));
+      t.can_reply ? h("form", { onsubmit: e => { e.preventDefault(); busy(sbtn, async () => { if (!inp.value.trim()) return; await api.wa("reply", { id, text: inp.value }); inp.value = ""; await show(id, true); }); } }, inp, sbtn) : h("p.mut.sm", { style: "padding:12px 16px" }, t.started ? "بانتظار رد العميل. بعد أن يرد يمكنك الكتابة له." : "مرت 24 ساعة على آخر رسالة من العميل. ابدأ محادثة جديدة برقمه، أو انتظر رسالته."));
     box.scrollTop = box.scrollHeight; if (focus) inp.focus(); if (!quiet) load().catch(() => {});
   }
   await load(); conv.append(h(".empty", {}, "اختر محادثة."));
   every(8000, async () => { await load(); if (open) await show(open, true); });
-  return [head("المحادثات"), chat];
+  const start = async () => {
+    const ts = await api.wa("starters"); if (!ts.length) throw new Error("لا يوجد قالب معتمد لبدء المحادثة. يضيفه المدير من القوالب.");
+    const ph = h("input", { type: "tel", dir: "ltr", placeholder: "05XXXXXXXX" }), nm = h("input", { maxLength: 60 }), sl = h("select", {}, ts.map((t, i) => h("option", { value: i }, t.body.slice(0, 60)))), pv = h(".bubble", { style: "margin-bottom:14px;background:var(--soft)" }), ok = h("button.btn", {}, "إرسال وبدء المحادثة");
+    const draw = () => { pv.textContent = ts[sl.value].body.replaceAll("{{1}}", nm.value.trim() || "عميلنا العزيز"); }; nm.oninput = sl.onchange = draw; draw();
+    const d = modal("محادثة جديدة", h("label", {}, "جوال العميل", ph), h("label", {}, "اسم العميل (اختياري)", nm), ts.length > 1 && h("label", {}, "رسالة البداية", sl), h("p.mut.sm", {}, "ستصله هذه الرسالة:"), pv, h("p.mut.sm", {}, "بعد أن يرد، يمكنك الكتابة له بحرية لمدة 24 ساعة."), h("br"), h(".row", {}, ok, h("button.btn.ghost", { onclick: () => d.close() }, "إلغاء")));
+    ok.onclick = () => busy(ok, async () => { const p = normPhone(ph.value); if (!p) throw new Error("رقم الجوال غير صالح"); const r = await api.wa("start", { phone: p, name: nm.value.trim(), template: ts[sl.value].name }); d.close(); toast(r.already ? "المحادثة مفتوحة معه، اكتب ردك." : "أُرسلت رسالة البداية."); await load(); await show(r.id); });
+  };
+  return [head("المحادثات", h("button.btn", { onclick: e => busy(e.currentTarget, start) }, "محادثة جديدة")), chat];
 }
 
 /* ---------- القوالب ---------- */
@@ -348,8 +355,10 @@ async function templates() {
 }
 function tplDialog() {
   const n = h("input", { dir: "ltr", placeholder: "offwhite_lunch_offer" }), b = h("textarea", { maxLength: 1024, value: "مرحبًا {{1}} 👋\nجهّزنا لك في أوف وايت عرضًا على أطباقنا: [تفاصيل العرض] حتى [التاريخ].\n📍 [الفرع]" }), u = h("input", { type: "url", dir: "ltr", placeholder: "https://" }), ut = h("input", { maxLength: 25, value: "الموقع" }), im = h("input", { type: "url", dir: "ltr", placeholder: "https://" }), ft = h("input", { maxLength: 60, value: "للإيقاف أرسل إيقاف" }), s = h("button.btn", {}, "إرسال للاعتماد");
-  const d = modal("قالب جديد", h("label", {}, "اسم القالب بالإنجليزية", n), h("label", {}, "النص. {{1}} مكان اسم العميل", b), h("label", {}, "رابط صورة JPG أو PNG (اختياري)", im), h("label", {}, "رابط الزر (اختياري)", u), h("label", {}, "نص الزر", ut), h("label", {}, "التذييل", ft), h("p.mut.sm", {}, "إذا حذفت سطر الإيقاف من التذييل، يُضاف زر «إيقاف الرسائل» تلقائيًا."), h("br"), h(".row", {}, s, h("button.btn.ghost", { onclick: () => d.close() }, "إلغاء")));
-  s.onclick = () => busy(s, async () => { if (/\[.*?\]/.test(b.value)) throw new Error("استبدل ما بين الأقواس [ ] بتفاصيل العرض"); if (vars(b.value).some(k => k !== "1")) throw new Error("استخدم {{1}} فقط"); if (u.value && !/^https:\/\//.test(u.value)) throw new Error("الرابط يبدأ بـ https"); if (!n.value.trim().startsWith("offwhite_")) throw new Error("ابدأ اسم القالب بـ offwhite_ حتى لا يختلط بقوالب كرزة"); await api.wa("template_create", { name: n.value.trim(), body: b.value, image: im.value.trim(), url: u.value.trim(), url_text: ut.value, footer: ft.value.trim() }); if (im.value.trim()) { TPL_IMG[n.value.trim()] = im.value.trim(); try { localStorage.setItem("ow-tpl-img", JSON.stringify(TPL_IMG)); } catch {} } d.close(); toast("أُرسل القالب إلى Meta للمراجعة."); go("templates"); });
+  const kind = h("select", {}, h("option", { value: "" }, "حملة إعلانية"), h("option", { value: "chat" }, "بدء محادثة مع عميل")), ads = h("div", {}, h("label", {}, "رابط صورة JPG أو PNG (اختياري)", im), h("label", {}, "رابط الزر (اختياري)", u), h("label", {}, "نص الزر", ut), h("label", {}, "التذييل", ft), h("p.mut.sm", {}, "إذا حذفت سطر الإيقاف من التذييل، يُضاف زر «إيقاف الرسائل» تلقائيًا.")), ad0 = b.value, chatText = "هلا {{1}}، معك فريق أوف وايت بخصوص طلبك. عندنا استفسار بسيط، فضلًا رد على هذه الرسالة ونكمل معك هنا.";
+  kind.onchange = () => { const c = kind.value === "chat"; ads.hidden = c; n.value = c ? "offwhite_chat_order" : ""; b.value = c ? chatText : ad0; };
+  const d = modal("قالب جديد", h("label", {}, "نوع القالب", kind), h("label", {}, "اسم القالب بالإنجليزية", n), h("label", {}, "النص. {{1}} مكان اسم العميل", b), ads, h("br"), h(".row", {}, s, h("button.btn.ghost", { onclick: () => d.close() }, "إلغاء")));
+  s.onclick = () => busy(s, async () => { if (/\[.*?\]/.test(b.value)) throw new Error("استبدل ما بين الأقواس [ ] بتفاصيل العرض"); if (vars(b.value).some(k => k !== "1")) throw new Error("استخدم {{1}} فقط"); if (u.value && !/^https:\/\//.test(u.value)) throw new Error("الرابط يبدأ بـ https"); if (!n.value.trim().startsWith("offwhite_")) throw new Error("ابدأ اسم القالب بـ offwhite_ حتى لا يختلط بقوالب كرزة"); if ((kind.value === "chat") !== n.value.trim().startsWith("offwhite_chat")) throw new Error(kind.value ? "ابدأ اسم القالب بـ offwhite_chat" : "الأسماء التي تبدأ بـ offwhite_chat لقوالب بدء المحادثة"); if (kind.value) im.value = u.value = ""; await api.wa("template_create", { name: n.value.trim(), body: b.value, image: im.value.trim(), url: u.value.trim(), url_text: ut.value, footer: ft.value.trim() }); if (im.value.trim()) { TPL_IMG[n.value.trim()] = im.value.trim(); try { localStorage.setItem("ow-tpl-img", JSON.stringify(TPL_IMG)); } catch {} } d.close(); toast("أُرسل القالب إلى Meta للمراجعة."); go("templates"); });
 }
 
 /* ---------- الإعدادات ---------- */
@@ -392,6 +401,7 @@ function demoApi() {
   const wa = {
     templates: () => tp, template_create: p => { tp.push({ name: p.name, language: "ar", status: "PENDING", category: "MARKETING", components: [{ type: "BODY", text: p.body }, ...(p.footer ? [{ type: "FOOTER", text: p.footer }] : []), { type: "BUTTONS", buttons: [...(p.url ? [{ type: "URL", text: p.url_text }] : []), ...(/[إا]يقاف/.test(p.footer) ? [] : [{ type: "QUICK_REPLY", text: "إيقاف الرسائل" }])] }] }); }, test: () => ({}), subscribe: () => ({}),
     phone_info: () => ({ verified_name: "أوف وايت (مثال)", display_phone_number: "+966 50 000 0000", quality_rating: "GREEN" }),
+    starters: () => [{ name: "offwhite_chat_order", language: "ar", service: true, body: "هلا {{1}}، معك فريق أوف وايت بخصوص طلبك." }], start: p => { const id = th.length + 1; th.unshift({ id, name: p.name, phone: p.phone, unread: 0, can_reply: false, started: true, opted_out_at: null, messages: [{ id: 1, direction: "out", body: `هلا ${p.name || "عميلنا العزيز"}، معك فريق أوف وايت بخصوص طلبك.`, status: "sent", created_at: ago(0) }] }); return { id }; },
     reply: p => { th.find(t => t.id === p.id).messages.push({ id: Date.now(), direction: "out", body: p.text, status: "sent", created_at: ago(0) }); },
     send_batch: p => { const c = cps.find(x => x.id === p.id), n = Math.min(10, c.queued, lim - used); if (c.status !== "sending") return { state: c.status }; if (!c.queued) { c.status = "done"; return { state: "done" }; } if (n <= 0) { c.status = "paused"; c.pause_reason = "وصلت للحد اليومي. أكمل بعد 24 ساعة."; return { state: "limit" }; } c.queued -= n; c.accepted += n; c.delivered += n; used += n; return { state: "sending" }; }
   };

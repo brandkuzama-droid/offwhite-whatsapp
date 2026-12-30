@@ -165,6 +165,14 @@ async function tick() {
   return { sent };
 }
 
+// قوالب بدء المحادثة: خدمية ومعتمدة، ويبدأ اسمها بـ offwhite_chat
+async function starters() {
+  const r = await graph(`${env("OW_WABA_ID")}/message_templates?limit=200&fields=name,language,status,category,components`);
+  if (!r.ok) throw new UserError(errText(r.body, r.status));
+  return (r.body.data as any[]).filter((t) => t.name.startsWith("offwhite_chat") && t.status === "APPROVED" && t.components.every((c: any) => c.type === "BODY"))
+    .map((t) => ({ name: t.name, language: t.language, service: t.category === "UTILITY", body: t.components[0].text as string }));
+}
+
 const actions: Record<string, { admin: boolean; run: (b: any, uid: string) => Promise<unknown> }> = {
   templates: {
     admin: true,
@@ -179,21 +187,22 @@ const actions: Record<string, { admin: boolean; run: (b: any, uid: string) => Pr
     run: async (b) => {
       if (!/^[a-z0-9_]{1,512}$/.test(b.name ?? "")) throw new UserError("اسم القالب: حروف إنجليزية صغيرة وأرقام و _ فقط");
       if (!b.body?.trim()) throw new UserError("اكتب نص القالب");
+      const chat = b.name.startsWith("offwhite_chat");
       const components: any[] = [{
         type: "BODY", text: b.body.trim(),
         ...(b.body.includes("{{1}}") ? { example: { body_text: [["محمد"]] } } : {}),
       }];
-      if (b.image) components.unshift({ type: "HEADER", format: "IMAGE", example: { header_handle: [await imageHandle(b.image)] } });
-      const footer = String(b.footer ?? "").trim();
+      if (b.image && !chat) components.unshift({ type: "HEADER", format: "IMAGE", example: { header_handle: [await imageHandle(b.image)] } });
+      const footer = chat ? "" : String(b.footer ?? "").trim();
       if (footer.length > 60) throw new UserError("التذييل 60 حرفًا كحد أقصى");
       if (footer) components.push({ type: "FOOTER", text: footer });
       const buttons: any[] = [];
-      if (b.url) buttons.push({ type: "URL", text: b.url_text || "التفاصيل", url: b.url });
+      if (b.url && !chat) buttons.push({ type: "URL", text: b.url_text || "التفاصيل", url: b.url });
       // طريقة إيقاف واحدة على الأقل: سطر في التذييل، وإلا فالزر
-      if (!/[إا]يقاف/.test(footer)) buttons.push({ type: "QUICK_REPLY", text: "إيقاف الرسائل" });
+      if (!chat && !/[إا]يقاف/.test(footer)) buttons.push({ type: "QUICK_REPLY", text: "إيقاف الرسائل" });
       if (buttons.length) components.push({ type: "BUTTONS", buttons });
       const r = await graph(`${env("OW_WABA_ID")}/message_templates`, {
-        method: "POST", body: JSON.stringify({ name: b.name, language: "ar", category: "MARKETING", components }),
+        method: "POST", body: JSON.stringify({ name: b.name, language: "ar", category: chat ? "UTILITY" : "MARKETING", components }),
       });
       if (!r.ok) throw new UserError(errText(r.body, r.status));
       return { status: r.body.status };
@@ -225,6 +234,27 @@ const actions: Record<string, { admin: boolean; run: (b: any, uid: string) => Pr
     },
   },
   send_batch: { admin: true, run: (b) => sendBatch(Number(b.id)) },
+  starters: { admin: false, run: () => starters() },
+  start: {
+    admin: false,
+    run: async (b, uid) => {
+      if (!/^9665\d{8}$/.test(b.phone ?? "")) throw new UserError("رقم الجوال غير صالح");
+      const t = (await starters()).find((x) => x.name === b.template);
+      if (!t) throw new UserError("قالب بدء المحادثة غير معتمد بعد");
+      const c = await rpc("svc_start", { phone: b.phone, name: String(b.name ?? ""), service: t.service });
+      if (c.state === "open") return { id: c.id, already: true };
+      if (c.state === "wait") throw new UserError("أُرسلت له رسالة بدء خلال آخر 24 ساعة. انتظر رده.");
+      if (c.state === "optout") throw new UserError("هذا العميل أوقف الرسائل");
+      if (c.state === "limit") throw new UserError("وصلتم لحد المحادثات الجديدة اليوم");
+      const name = c.name || DEFAULT_NAME, vars = t.body.includes("{{1}}");
+      const s = await send({ to: b.phone, type: "template", template: { name: t.name, language: { code: t.language },
+        ...(vars ? { components: [{ type: "body", parameters: [{ type: "text", text: name }] }] } : {}) } });
+      if (s.status === "failed") { await rpc("svc_start_undo", { id: c.id, prev: c.prev }); throw new UserError(s.error ?? "لم تُرسل"); }
+      if (s.status !== "accepted") throw new UserError("لم تتأكد النتيجة. لا تعد الإرسال قبل أن تتأكد من العميل.");
+      await rpc("svc_log_reply", { id: c.id, body: t.body.replaceAll("{{1}}", name), wamid: s.wamid, uid });
+      return { id: c.id };
+    },
+  },
   reply: {
     admin: false,
     run: async (b, uid) => {
