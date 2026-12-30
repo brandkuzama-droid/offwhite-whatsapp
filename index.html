@@ -368,7 +368,7 @@ async function inbox() {
     const keep = quiet && oldBox && oldBox.scrollHeight - oldBox.scrollTop - oldBox.clientHeight > 120 ? oldBox.scrollTop : null;
     const grow = () => { inp.style.height = "44px"; inp.style.height = Math.min(130, inp.scrollHeight) + "px"; };
     const inp = h("textarea", { placeholder: "اكتب رسالة", value: draft, "aria-label": "الرد", maxLength: 4000, rows: 1, oninput: grow, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover:hover)").matches) { e.preventDefault(); form.requestSubmit(); } } });
-    const sbtn = h("button.send", { "aria-label": "إرسال", innerHTML: svg('<path d="M21 3L3 10.5l7 2.5 2.5 7z"/>', true) });
+    const sbtn = h("button.send", { "aria-label": "إرسال", innerHTML: svg('<path d="M3 5.5v5l10 1.5-10 1.5v5L21.5 12z"/>', true) });
     const form = h("form", { onsubmit: e => { e.preventDefault(); if (sbtn.disabled) return; busy(sbtn, async () => { if (!inp.value.trim()) return; await api.wa("reply", { id, text: inp.value }); inp.value = ""; await show(id, true); load().catch(() => {}); }); } }, inp, sbtn);
     let day = "", dir = "";
     const box = h(".msgs", { role: "log" }, t.messages.flatMap(m => {
